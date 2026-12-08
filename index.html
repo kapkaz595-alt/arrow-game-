@@ -2235,7 +2235,6 @@
         const step = state.cellSize * state.scale;
         const isHinted = state.hintArrowId === arrow.id;
         const isMovableColored = state.showMovableColor && state.movableIds.has(arrow.id);
-        const isFlameStreakArrow = arrow.state === "idle" && state.streak >= 3 && state.movableIds.has(arrow.id);
 
         let strokeColor = "#1e293b";
         if (arrow.state === "blocked") {
@@ -2300,10 +2299,6 @@
           const pulse = 0.5 + 0.5 * Math.sin(timeSec * 8);
           ctx.shadowColor = `rgba(16, 185, 129, ${0.45 + pulse * 0.45})`;
           ctx.shadowBlur = 9 * state.scale;
-        } else if (isFlameStreakArrow) {
-          const pulse = 0.5 + 0.5 * Math.sin(timeSec * 10);
-          ctx.shadowColor = `rgba(251, 146, 60, ${0.35 + pulse * 0.4})`;
-          ctx.shadowBlur = 8 * state.scale;
         }
 
         // 绘制折线身躯
