@@ -2642,4 +2642,21 @@
 
       window.addEventListener("resize", () => resizeCanvas(true));
       if (typeof ResizeObserver !== "undefined") {
-        const ro = new ResizeObserver(() => resizeCanvas
+        const ro = new ResizeObserver(() => resizeCanvas(true));
+        ro.observe(wrap);
+      }
+
+      soundFX.setMuted(soundFX.isMuted());
+      applyLang();
+      buildLevel(clearedCount() + 1);
+      resizeCanvas(true);
+      syncScore();
+
+      if ("serviceWorker" in navigator && location.protocol === "https:") {
+        navigator.serviceWorker.register("sw.js").catch(() => {});
+      }
+      requestAnimationFrame(animateLoop);
+    })();
+  </script>
+</body>
+</html>
