@@ -1529,7 +1529,7 @@
           // 点击瞬间在箭头尾部/头端喷出一波火焰火星
           const headCenter = getCellCenter(
             arrow.points[arrow.points.length - 1].r,
-arrow.points[arrow.points.length - 1].c
+         arrow.points[arrow.points.length - 1].c
           );
           spawnFlameEmbers(
             headCenter.x,
@@ -1582,7 +1582,7 @@ arrow.points[arrow.points.length - 1].c
         }
       }
 
-      /**
+     /**
        * 屏幕坐标转网格坐标
        */
       function screenToCell(clientX, clientY) {
@@ -1657,8 +1657,7 @@ arrow.points[arrow.points.length - 1].c
       }, { passive: false });
       document.addEventListener("gesturestart", (e) => e.preventDefault());
 
-
- // 顶部与底部按钮绑定
+      // 顶部与底部按钮绑定
       const $ = (id) => document.getElementById(id);
       const AVATARS = ["🦊", "🐱", "🐼", "🦁", "🐯", "🐨", "🐸", "🐵", "🐰", "🐺", "🦅", "🐴"];
       const BACKS = ["#b7d98f", "#8fc7ee", "#a9b2f0", "#e58b93", "#d98bd0", "#9cc9a8", "#f3d27a", "#c3a8ef", "#f0ab78", "#9fd8d4", "#f5b5c8", "#c9c2b4"];
@@ -1729,7 +1728,7 @@ arrow.points[arrow.points.length - 1].c
         renderHome();
       }
 
-// ---------- Supabase ----------
+     // ---------- Supabase ----------
       const online = () => Boolean(SUPABASE_URL && SUPABASE_KEY);
 
       async function request(path, body, token) {
@@ -1859,7 +1858,7 @@ arrow.points[arrow.points.length - 1].c
         }
       }
 
-// ---------- 个人资料 ----------
+     // ---------- 个人资料 ----------
       function renderProfileEditor() {
         paintAvatar($("profile-ava"), draft);
         const fill = (box, count, key, paint) => {
@@ -2032,7 +2031,18 @@ arrow.points[arrow.points.length - 1].c
         }
       });
 
-/**
+     /**
+       * 获取网格中心对应的画布像素坐标
+       */
+      function getCellCenter(r, c) {
+        const step = state.cellSize * state.scale;
+        return {
+          x: state.offsetX + (c + 0.5) * step,
+          y: state.offsetY + (r + 0.5) * step
+        };
+      }
+
+      /**
        * 绘制全视口缩放自适应微点背景
        */
       function drawSubtleDotGrid(viewW, viewH) {
@@ -2072,7 +2082,7 @@ arrow.points[arrow.points.length - 1].c
         ctx.restore();
       }
 
-/**
+      /**
        * 压缩共线中间点，仅保留起点、90° 拐点与终点
        */
       function simplifyOrthogonalPoints(pts) {
@@ -2116,7 +2126,7 @@ arrow.points[arrow.points.length - 1].c
         return { ...trackPts[trackPts.length - 1] };
       }
 
-      /**
+     /**
        * 计算蛇形轨道抽离过程中的动态折线顶点集合
        */
       function getSnakeExitingPoints(arrow) {
@@ -2173,7 +2183,7 @@ arrow.points[arrow.points.length - 1].c
         return sliced;
       }
 
-/**
+      /**
        * 绘制线尾/移动轨迹的发光火焰与青橙渐变尾焰（参考图的青蓝/红橙尾焰风格）
        */
       function drawLineFlameTrail(arrow, pts, timeSec) {
@@ -2243,7 +2253,7 @@ arrow.points[arrow.points.length - 1].c
         ctx.restore();
       }
 
-      /**
+     /**
        * 绘制漂浮与喷射的火焰/庆祝粒子
        */
       function drawParticles() {
@@ -2307,7 +2317,7 @@ arrow.points[arrow.points.length - 1].c
           );
         }
 
-// 导航辅助延长线
+        // 导航辅助延长线
         if (state.showGuides && arrow.state === "idle") {
           const headPt = pts[pts.length - 1];
           const raySpan = Math.max(state.rows, state.cols) * step;
@@ -2378,7 +2388,7 @@ arrow.points[arrow.points.length - 1].c
         ctx.restore();
       }
 
-      /**
+     /**
        * 渲染当前完整帧
        */
       function renderFrame(now) {
@@ -2461,7 +2471,7 @@ arrow.points[arrow.points.length - 1].c
           }
         }
 
-// 更新火焰与庆祝粒子
+        // 更新火焰与庆祝粒子
         for (let i = state.particles.length - 1; i >= 0; i--) {
           const p = state.particles[i];
           p.life -= dt;
@@ -2505,5 +2515,3 @@ arrow.points[arrow.points.length - 1].c
   </script>
 </body>
 </html>
-
-         
