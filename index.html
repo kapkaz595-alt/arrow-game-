@@ -1530,3 +1530,954 @@
           // 每连续 4 次消除（4, 8, 12...）弹出 Unbelievable! / Amazing! 等赞美徽章
           if (state.streak % 4 === 0) {
             triggerComboPraise(state.streak, headCenter.x, headCenter.y);
+          }
+
+          if (typeof navigator.vibrate === "function") {
+            navigator.vibrate(isFlameStreak ? [14, 10, 14] : 10);
+          }
+
+          updateHud();
+          checkWinOrLose();
+        } else {
+          // 撞击阻挡：连击中断，触发闷响震动并扣减 1 颗生命
+          state.streak = 0;
+          state.flashId = blocker.blockerId;
+          state.flashTime = 0.7;
+          arrow.state = "blocked";
+          arrow.shakeTime = 0.34;
+          arrow.flameMode = false;
+          state.lives = Math.max(0, state.lives - 1);
+
+          soundFX.playBlockedBuzz();
+          if (typeof navigator.vibrate === "function") {
+            navigator.vibrate([30, 25, 30]);
+          }
+          showToast(t("blocked"));
+          updateHud();
+          checkWinOrLose();
+        }
+      }
+
+
+/**
+       * 屏幕坐标转网格坐标
+       */
+      function screenToCell(clientX, clientY) {
+        const rect = wrap.getBoundingClientRect();
+        const localX = clientX - rect.left;
+        const localY = clientY - rect.top;
+        const step = state.cellSize * state.scale;
+        if (step <= 0) return null;
+
+        const c = Math.floor((localX - state.offsetX) / step);
+        const r = Math.floor((localY - state.offsetY) / step);
+        if (r >= 0 && r < state.rows && c >= 0 && c < state.cols) {
+          return { r, c };
+        }
+        return null;
+      }
+
+      /**
+       * 点击处理：点在空格上时吸附到最近的箭头
+       */
+      function pickArrow(clientX, clientY) {
+        const rect = wrap.getBoundingClientRect();
+        const x = clientX - rect.left;
+        const y = clientY - rect.top;
+        const step = state.cellSize * state.scale;
+        const cell = screenToCell(clientX, clientY);
+        let id = cell ? state.gridOwner[cell.r][cell.c] : -1;
+
+        if (id === -1) {
+          let best = Math.max(18, step * 0.9);
+          for (let r = 0; r < state.rows; r++) {
+            for (let c = 0; c < state.cols; c++) {
+              if (state.gridOwner[r][c] === -1) continue;
+              const p = getCellCenter(r, c);
+              const d = Math.hypot(p.x - x, p.y - y);
+              if (d < best) {
+                best = d;
+                id = state.gridOwner[r][c];
+              }
+            }
+          }
+        }
+
+        return id !== -1 && state.arrows[id] ? id : null;
+      }
+
+      // 画面固定：只响应点击，不允许拖动和缩放
+      let down = null;
+      const release = () => {
+        down = null;
+        state.pressId = null;
+      };
+      wrap.addEventListener("pointerdown", (e) => {
+        if (!e.isPrimary || state.gameOver || (e.pointerType === "mouse" && e.button !== 0)) return;
+        down = { x: e.clientX, y: e.clientY };
+        state.pressId = pickArrow(e.clientX, e.clientY);
+      });
+      // 手指滑开则取消，不扣生命
+      wrap.addEventListener("pointermove", (e) => {
+        if (e.isPrimary && down && Math.hypot(e.clientX - down.x, e.clientY - down.y) >= 24) release();
+      });
+      wrap.addEventListener("pointerup", (e) => {
+        if (!e.isPrimary || !down) return;
+        const id = state.pressId;
+        release();
+        if (id !== null) handleArrowTap(state.arrows[id]);
+      });
+      wrap.addEventListener("pointercancel", release);
+
+      document.addEventListener("touchmove", (e) => {
+        if (!e.target.closest(".list")) e.preventDefault();
+      }, { passive: false });
+      document.addEventListener("gesturestart", (e) => e.preventDefault());
+
+      // 顶部与底部按钮绑定
+      const $ = (id) => document.getElementById(id);
+      const AVATARS = ["🦊", "🐱", "🐼", "🦁", "🐯", "🐨", "🐸", "🐵", "🐰", "🐺", "🦅", "🐴"];
+      const BACKS = ["#b7d98f", "#8fc7ee", "#a9b2f0", "#e58b93", "#d98bd0", "#9cc9a8", "#f3d27a", "#c3a8ef", "#f0ab78", "#9fd8d4", "#f5b5c8", "#c9c2b4"];
+      const FRAMES = ["#7dc0f5", "#f5a3c7", "#fbbf24", "#34d399", "#a78bfa", "#f87171"];
+      const NAMES = ["Aruzhan", "Nurlan", "Dana", "Arman", "Alina", "Timur", "Aigerim", "Daniyar", "Sofia", "Alex", "Mira", "Leo"];
+      const COUNTRIES = ["KZ", "KG", "UZ", "RU", "CN", "TR", "MN", "TJ", "TM", "AZ", "GE", "UA", "BY", "AE", "SA", "IN", "KR", "JP", "ID", "DE", "FR", "ES", "IT", "GB", "PL", "US", "CA", "BR", "AU", "NZ"];
+
+      const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
+      const flag = (code) => String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0)));
+      // 高清矢量国旗；加载失败（如离线）时退回表情国旗
+      function flagNode(code) {
+        const img = el("img", "flag-img");
+        img.alt = flag(code);
+        img.addEventListener("error", () => img.replaceWith(el("span", "flag-text", flag(code))));
+        img.src = `https://flagcdn.com/${code.toLowerCase()}.svg`;
+        return img;
+      }
+      function clearedCount() {
+        return Number(store.get("cleared", 0)) || 0;
+      }
+
+      let profile;
+      try {
+        profile = JSON.parse(store.get("profile", "null"));
+      } catch (_) {}
+      if (!profile) {
+        profile = { name: pickOne(NAMES) + Math.floor(Math.random() * 900 + 100), country: "KZ", avatar: Math.floor(Math.random() * AVATARS.length), frame: 0 };
+        store.set("profile", JSON.stringify(profile));
+      }
+      let draft = { ...profile };
+      let myRank = null;
+
+      function el(tag, cls, text) {
+        const node = document.createElement(tag);
+        if (cls) node.className = cls;
+        if (text !== undefined) node.textContent = text;
+        return node;
+      }
+
+      function paintAvatar(node, p) {
+        node.textContent = AVATARS[p.avatar] || AVATARS[0];
+        node.style.background = BACKS[p.avatar] || BACKS[0];
+        node.style.borderColor = FRAMES[p.frame] || FRAMES[0];
+      }
+
+      function difficulty(level) {
+        return level <= 5 ? "easy" : level <= 15 ? "hard" : "nightmare";
+      }
+
+      function renderHome() {
+        const next = clearedCount() + 1;
+        paintAvatar($("profile-btn"), profile);
+        const play = $("play-btn");
+        play.className = "big-btn " + difficulty(next);
+        play.replaceChildren(el("span", "", `${t("level")} ${next}`), el("small", "", t(difficulty(next))));
+        $("home-rank").textContent = myRank ? `👑 #${myRank}` : "";
+      }
+
+      const show = (id, on) => {
+        $(id).classList.toggle("hidden", !on);
+        $(id).classList.toggle("flex", on);
+      };
+
+      function goHome() {
+        show("modal", false);
+        show("board", false);
+        show("home", true);
+        renderHome();
+      }
+
+// ---------- Supabase ----------
+      const online = () => Boolean(SUPABASE_URL && SUPABASE_KEY);
+
+      async function request(path, body, token) {
+        const headers = { apikey: SUPABASE_KEY, "Content-Type": "application/json" };
+        if (token) headers.Authorization = "Bearer " + token;
+        const res = await fetch(SUPABASE_URL.replace(/\/$/, "") + path, {
+          method: body ? "POST" : "GET",
+          headers,
+          body: body ? JSON.stringify(body) : undefined
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          const error = new Error(text || res.status);
+          error.status = res.status;
+          throw error;
+        }
+        return text ? JSON.parse(text) : null;
+      }
+
+      let sessionPromise = null;
+      function getSession() {
+        if (!sessionPromise) {
+          sessionPromise = (async () => {
+            let saved = null;
+            try {
+              saved = JSON.parse(store.get("session", "null"));
+            } catch (_) {}
+            if (saved && saved.expires_at * 1000 > Date.now() + 60000) return saved;
+            let next = null;
+            if (saved) {
+              try {
+                next = await request("/auth/v1/token?grant_type=refresh_token", { refresh_token: saved.refresh_token });
+              } catch (err) {
+                // 只有凭证确实失效时才重新注册，断网时保留原账号
+                if (err.status !== 400 && err.status !== 401) throw err;
+              }
+            }
+            if (!next) next = await request("/auth/v1/signup", {});
+            store.set("session", JSON.stringify(next));
+            return next;
+          })().finally(() => setTimeout(() => (sessionPromise = null), 0));
+        }
+        return sessionPromise;
+      }
+
+      async function rpc(name, args) {
+        const session = await getSession();
+        return request("/rest/v1/rpc/" + name, args, session.access_token);
+      }
+
+      function saveRemoteProfile() {
+        return rpc("save_profile", { p_name: profile.name, p_country: profile.country, p_avatar: profile.avatar, p_frame: profile.frame });
+      }
+
+      // 把本地进度逐关同步到服务器（服务器限制每次只能 +1）
+      let syncing = false;
+      async function syncScore() {
+        if (!online() || syncing) return;
+        syncing = true;
+        try {
+          let score = await saveRemoteProfile();
+          if (score > clearedCount()) store.set("cleared", score);
+          while (score < clearedCount()) {
+            const next = await rpc("submit_level", { p_level: score + 1 });
+            if (next <= score) await new Promise((done) => setTimeout(done, 3500));
+            score = next;
+          }
+          const mine = await rpc("my_rank", {});
+          myRank = mine && mine[0] ? Number(mine[0].rank) : null;
+          if (!$("home").classList.contains("hidden")) renderHome();
+        } catch (err) {
+          console.warn("同步失败", err);
+        } finally {
+          syncing = false;
+        }
+      }
+
+      function playerRow(p, rank, mine) {
+        const row = el("div", mine ? "row me" : "row");
+        const ava = el("div", "ava");
+        paintAvatar(ava, p);
+        const who = el("div", "who");
+        who.style.maxWidth = "100%";
+        who.append(el("span", "nm", p.name), flagNode(p.country));
+        row.append(el("span", "no", rank), ava, who, el("span", "sc", `⬆ ${p.score}`));
+        return row;
+      }
+
+      async function loadBoard() {
+        const podium = $("podium");
+        const list = $("board-list");
+        const note = $("board-note");
+        const mineBox = $("my-row");
+        podium.replaceChildren();
+        list.replaceChildren();
+        mineBox.replaceChildren(playerRow({ ...profile, score: clearedCount() }, "–", true));
+        if (!online()) {
+          note.textContent = t("noServer");
+          return;
+        }
+        note.textContent = "…";
+        try {
+          await syncScore();
+          const session = await getSession();
+          const players = await request("/rest/v1/players?select=id,name,country,avatar,frame,score&score=gt.0&order=score.desc,reached_at.asc&limit=100", null, session.access_token);
+          const mine = await rpc("my_rank", {});
+          podium.replaceChildren();
+          list.replaceChildren();
+          note.textContent = players.length ? "" : t("empty");
+          players.forEach((p, i) => {
+            if (i < 3) {
+              const card = el("div", "card p" + (i + 1));
+              const ava = el("div", "ava");
+              paintAvatar(ava, p);
+              const name = el("span", "nm", p.name);
+              card.append(ava, name, flagNode(p.country), el("span", "sc", `⬆ ${p.score}`), el("b", "", ["🥇", "🥈", "🥉"][i]));
+              podium.append(card);
+            } else {
+              list.append(playerRow(p, i + 1, p.id === session.user.id));
+            }
+          });
+          const rank = mine && mine[0] && clearedCount() > 0 ? mine[0].rank : "–";
+          mineBox.replaceChildren(playerRow({ ...profile, score: clearedCount() }, rank, true));
+        } catch (err) {
+          console.warn(err);
+          note.textContent = t("netError");
+        }
+      }
+
+// ---------- 个人资料 ----------
+      function renderProfileEditor() {
+        paintAvatar($("profile-ava"), draft);
+        const fill = (box, count, key, paint) => {
+          box.replaceChildren();
+          for (let i = 0; i < count; i++) {
+            const btn = el("button", draft[key] === i ? "selected" : "");
+            btn.type = "button";
+            paint(btn, i);
+            btn.addEventListener("click", () => {
+              draft[key] = i;
+              renderProfileEditor();
+            });
+            box.append(btn);
+          }
+        };
+        fill($("avatar-picks"), AVATARS.length, "avatar", (b, i) => {
+          b.textContent = AVATARS[i];
+          b.style.background = BACKS[i];
+        });
+        fill($("frame-picks"), FRAMES.length, "frame", (b, i) => {
+          b.style.background = "#fff";
+          b.style.boxShadow = `inset 0 0 0 6px ${FRAMES[i]}`;
+        });
+      }
+
+      function fillCountries() {
+        let names = null;
+        try {
+          names = new Intl.DisplayNames([lang], { type: "region" });
+        } catch (_) {}
+        const select = $("country-select");
+        select.replaceChildren(...COUNTRIES.map((code) => {
+          const option = el("option", "", `${flag(code)} ${names ? names.of(code) : code}`);
+          option.value = code;
+          return option;
+        }));
+        select.value = draft.country;
+      }
+
+      function openProfile() {
+        draft = { ...profile };
+        $("name-input").value = draft.name;
+        fillCountries();
+        renderProfileEditor();
+        show("profile-modal", true);
+      }
+
+      function applyLang() {
+        document.documentElement.lang = lang;
+        document.title = t("title");
+        document.querySelectorAll("[data-i18n]").forEach((node) => {
+          node.textContent = t(node.getAttribute("data-i18n"));
+        });
+        document.querySelectorAll("[data-i18n-label]").forEach((node) => {
+          const label = t(node.getAttribute("data-i18n-label"));
+          node.setAttribute("aria-label", label);
+          node.setAttribute("title", label);
+        });
+        document.querySelectorAll("[data-lang]").forEach((node) => {
+          node.classList.toggle("selected", node.getAttribute("data-lang") === lang);
+        });
+        renderHome();
+        if (state.gameOver) renderModalText();
+      }
+
+      document.querySelectorAll("[data-lang]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          lang = btn.getAttribute("data-lang");
+          store.set("lang", lang);
+          applyLang();
+          fillCountries();
+        });
+      });
+
+      $("profile-btn").addEventListener("click", openProfile);
+      $("settings-btn").addEventListener("click", openProfile);
+      $("dice-btn").addEventListener("click", () => {
+        $("name-input").value = pickOne(NAMES) + Math.floor(Math.random() * 900 + 100);
+      });
+      $("country-select").addEventListener("change", (e) => (draft.country = e.target.value));
+      $("save-profile").addEventListener("click", () => {
+        draft.name = $("name-input").value.trim().slice(0, 14) || profile.name;
+        profile = { ...draft };
+        store.set("profile", JSON.stringify(profile));
+        show("profile-modal", false);
+        renderHome();
+        syncScore();
+      });
+      $("play-btn").addEventListener("click", () => {
+        soundFX.ensureContext();
+        show("home", false);
+        const next = clearedCount() + 1;
+        // 中途返回首页时保留本关进度
+        if (state.level !== next || state.gameOver || !state.arrows.length) buildLevel(next);
+      });
+      $("rank-btn").addEventListener("click", () => {
+        show("home", false);
+        show("board", true);
+        loadBoard();
+      });
+      $("board-back").addEventListener("click", goHome);
+      $("board-refresh").addEventListener("click", loadBoard);
+      $("home-btn").addEventListener("click", goHome);
+      $("modal-home").addEventListener("click", () => {
+        goHome();
+      });
+
+      soundBtn.addEventListener("click", () => {
+        const nextMuted = !soundFX.isMuted();
+        soundFX.setMuted(nextMuted);
+        if (!nextMuted) {
+          soundFX.ensureContext();
+          soundFX.playClearWhoosh(2, false);
+        }
+        showToast(t(nextMuted ? "muted" : "soundOn"));
+      });
+
+      restartBtn.addEventListener("click", () => {
+        buildLevel(state.level);
+        showToast(t("restarted"));
+      });
+
+      guideBtn.addEventListener("click", () => {
+        state.showGuides = !state.showGuides;
+        updateHud();
+        showToast(t(state.showGuides ? "guideOn" : "guideOff"));
+      });
+
+      colorBtn.addEventListener("click", () => {
+        state.showMovableColor = !state.showMovableColor;
+        updateHud();
+        showToast(t(state.showMovableColor ? "colorOn" : "colorOff"));
+      });
+
+      hintBtn.addEventListener("click", () => {
+        soundFX.ensureContext();
+        if (state.gameOver) return;
+        if (state.hints <= 0) {
+          showToast(t("noHints"));
+          return;
+        }
+
+        refreshMovableCache();
+        const candidates = Array.from(state.movableIds).map((id) => state.arrows[id]);
+        candidates.sort((a, b) => b.points.length - a.points.length);
+        if (candidates[0]) {
+          state.hintArrowId = candidates[0].id;
+          state.hints -= 1;
+          updateHud();
+          showToast(t("hinted"));
+        }
+      });
+
+      modalBtn.addEventListener("click", () => {
+        if (!state.won) {
+          buildLevel(state.level);
+        } else {
+          buildLevel(state.level + 1);
+        }
+      });
+
+/**
+       * 获取网格中心对应的画布像素坐标
+       */
+      function getCellCenter(r, c) {
+        const step = state.cellSize * state.scale;
+        return {
+          x: state.offsetX + (c + 0.5) * step,
+          y: state.offsetY + (r + 0.5) * step
+        };
+      }
+
+      /**
+       * 绘制全视口缩放自适应微点背景
+       */
+      function drawSubtleDotGrid(viewW, viewH) {
+        const step = state.cellSize * state.scale;
+        if (step < 8) return;
+
+        let alpha = 0.13;
+        let radius = 0.95;
+        if (state.scale > 1.0) {
+          const zoomT = Math.min(1, (state.scale - 1.0) / 1.5);
+          alpha = 0.13 + zoomT * 0.23;
+          radius = 0.95 + zoomT * 0.65;
+        } else if (state.scale < 1.0) {
+          const outT = Math.max(0, (state.scale - 0.6) / 0.4);
+          alpha = 0.05 + outT * 0.08;
+          radius = 0.8 + outT * 0.15;
+        }
+
+        ctx.save();
+        ctx.fillStyle = `rgba(100, 116, 139, ${alpha.toFixed(3)})`;
+
+        const startCol = Math.floor(-state.offsetX / step) - 1;
+        const endCol = Math.ceil((viewW - state.offsetX) / step) + 1;
+        const startRow = Math.floor(-state.offsetY / step) - 1;
+        const endRow = Math.ceil((viewH - state.offsetY) / step) + 1;
+
+        for (let r = startRow; r <= endRow; r++) {
+          const y = state.offsetY + (r + 0.5) * step;
+          for (let c = startCol; c <= endCol; c++) {
+            const x = state.offsetX + (c + 0.5) * step;
+            ctx.beginPath();
+            ctx.arc(x, y, radius, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+
+        ctx.restore();
+      }
+
+      /**
+       * 压缩共线中间点，仅保留起点、90° 拐点与终点
+       */
+      function simplifyOrthogonalPoints(pts) {
+        if (pts.length <= 2) return pts;
+        const out = [pts[0]];
+        for (let i = 1; i < pts.length - 1; i++) {
+          const prev = out[out.length - 1];
+          const curr = pts[i];
+          const next = pts[i + 1];
+          const sameX = Math.abs(prev.x - curr.x) < 0.01 && Math.abs(curr.x - next.x) < 0.01;
+          const sameY = Math.abs(prev.y - curr.y) < 0.01 && Math.abs(curr.y - next.y) < 0.01;
+          if (!sameX && !sameY) {
+            out.push(curr);
+          }
+        }
+        out.push(pts[pts.length - 1]);
+        return out;
+      }
+
+      /**
+       * 沿折线轨道按弧长 s 插值采样
+       */
+      function sampleAlongPolyline(trackPts, s) {
+        if (trackPts.length === 0) return { x: 0, y: 0 };
+        if (s <= 0) return { ...trackPts[0] };
+
+        let acc = 0;
+        for (let i = 0; i < trackPts.length - 1; i++) {
+          const a = trackPts[i];
+          const b = trackPts[i + 1];
+          const segLen = Math.hypot(b.x - a.x, b.y - a.y);
+          if (segLen > 1e-6 && acc + segLen >= s) {
+            const t = (s - acc) / segLen;
+            return {
+              x: a.x + (b.x - a.x) * t,
+              y: a.y + (b.y - a.y) * t
+            };
+          }
+          acc += segLen;
+        }
+        return { ...trackPts[trackPts.length - 1] };
+      }
+
+      /**
+       * 计算蛇形轨道抽离过程中的动态折线顶点集合
+       */
+      function getSnakeExitingPoints(arrow) {
+        const step = state.cellSize * state.scale;
+        const basePts = simplifyOrthogonalPoints(
+          arrow.points.map((pt) => getCellCenter(pt.r, pt.c))
+        );
+
+        if (basePts.length === 1) {
+          const p = basePts[0];
+          const travelPx = arrow.travelCells * step;
+          return [
+            {
+              x: p.x - arrow.dir.c * step * 0.24 + arrow.dir.c * travelPx,
+              y: p.y - arrow.dir.r * step * 0.24 + arrow.dir.r * travelPx
+            },
+            {
+              x: p.x + arrow.dir.c * travelPx,
+              y: p.y + arrow.dir.r * travelPx
+            }
+          ];
+        }
+
+        const origHead = basePts[basePts.length - 1];
+        const advancePx = Math.max(0, arrow.travelCells * step);
+        const extendedHead = {
+          x: origHead.x + arrow.dir.c * advancePx,
+          y: origHead.y + arrow.dir.r * advancePx
+        };
+
+        const track = [...basePts, extendedHead];
+        const cumLens = [0];
+        let totalTrackLen = 0;
+        for (let i = 0; i < track.length - 1; i++) {
+          totalTrackLen += Math.hypot(track[i + 1].x - track[i].x, track[i + 1].y - track[i].y);
+          cumLens.push(totalTrackLen);
+        }
+
+        const bodyLen = cumLens[basePts.length - 1];
+        const headS = Math.min(totalTrackLen, bodyLen + advancePx);
+        const tailS = headS - bodyLen;
+
+        if (tailS >= totalTrackLen - 0.5) {
+          return [];
+        }
+
+        const sliced = [sampleAlongPolyline(track, Math.max(0, tailS))];
+        for (let i = 1; i < track.length - 1; i++) {
+          if (cumLens[i] > tailS && cumLens[i] < headS) {
+            sliced.push({ ...track[i] });
+          }
+        }
+        sliced.push(sampleAlongPolyline(track, headS));
+        return sliced;
+      }
+
+/**
+       * 绘制线尾/移动轨迹的发光火焰与青橙渐变尾焰（参考图的青蓝/红橙尾焰风格）
+       */
+      function drawLineFlameTrail(arrow, pts, timeSec) {
+        if (pts.length === 0) return;
+        const step = state.cellSize * state.scale;
+        const tailPt = pts[0];
+        const headPt = pts[pts.length - 1];
+        const isHotStreak = arrow.flameMode || state.streak >= 2;
+
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+
+        // 1. 线尾发光光晕（青蓝/烈焰双色渐变）
+        const glowRadius = Math.max(10, step * (isHotStreak ? 1.05 : 0.78)) * (0.9 + 0.15 * Math.sin(timeSec * 24));
+        const tailGrad = ctx.createRadialGradient(tailPt.x, tailPt.y, 1, tailPt.x, tailPt.y, glowRadius);
+        if (isHotStreak) {
+          tailGrad.addColorStop(0, "rgba(255, 250, 220, 0.95)");
+          tailGrad.addColorStop(0.35, "rgba(251, 146, 60, 0.72)");
+          tailGrad.addColorStop(0.7, "rgba(239, 68, 68, 0.34)");
+          tailGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+        } else {
+          tailGrad.addColorStop(0, "rgba(224, 242, 254, 0.92)");
+          tailGrad.addColorStop(0.4, "rgba(56, 189, 248, 0.65)");
+          tailGrad.addColorStop(0.75, "rgba(251, 146, 60, 0.25)");
+          tailGrad.addColorStop(1, "rgba(56, 189, 248, 0)");
+        }
+        ctx.fillStyle = tailGrad;
+        ctx.beginPath();
+        ctx.arc(tailPt.x, tailPt.y, glowRadius, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 2. 沿抽出尾部反向拖出的火焰光带
+        const trailLen = Math.max(14, step * (isHotStreak ? 2.1 : 1.45));
+        const trailEndX = tailPt.x - arrow.dir.c * trailLen;
+        const trailEndY = tailPt.y - arrow.dir.r * trailLen;
+        const beamGrad = ctx.createLinearGradient(tailPt.x, tailPt.y, trailEndX, trailEndY);
+        if (isHotStreak) {
+          beamGrad.addColorStop(0, "rgba(250, 204, 21, 0.85)");
+          beamGrad.addColorStop(0.45, "rgba(249, 115, 22, 0.52)");
+          beamGrad.addColorStop(1, "rgba(239, 68, 68, 0)");
+        } else {
+          beamGrad.addColorStop(0, "rgba(103, 232, 249, 0.8)");
+          beamGrad.addColorStop(0.5, "rgba(56, 189, 248, 0.38)");
+          beamGrad.addColorStop(1, "rgba(56, 189, 248, 0)");
+        }
+        ctx.strokeStyle = beamGrad;
+        ctx.lineWidth = Math.max(3.2, step * (isHotStreak ? 0.34 : 0.24));
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(tailPt.x, tailPt.y);
+        ctx.lineTo(trailEndX, trailEndY);
+        ctx.stroke();
+
+        // 3. 连击火焰模式下，箭头头部也带有跃动光晕
+        if (isHotStreak) {
+          const headGlowR = Math.max(8, step * 0.68);
+          const headGrad = ctx.createRadialGradient(headPt.x, headPt.y, 1, headPt.x, headPt.y, headGlowR);
+          headGrad.addColorStop(0, "rgba(254, 240, 138, 0.85)");
+          headGrad.addColorStop(0.5, "rgba(251, 146, 60, 0.45)");
+          headGrad.addColorStop(1, "rgba(251, 146, 60, 0)");
+          ctx.fillStyle = headGrad;
+          ctx.beginPath();
+          ctx.arc(headPt.x, headPt.y, headGlowR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+      }
+
+      /**
+       * 绘制漂浮与喷射的火焰/庆祝粒子
+       */
+      function drawParticles() {
+        if (state.particles.length === 0) return;
+        ctx.save();
+        ctx.globalCompositeOperation = "lighter";
+        for (const p of state.particles) {
+          ctx.globalAlpha = Math.max(0, Math.min(1, p.alpha));
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+/**
+       * 绘制单条纤细锐利的长折线箭头
+       */
+      function drawArrow(arrow, timeSec) {
+        if (arrow.state === "done") return;
+
+        const step = state.cellSize * state.scale;
+        const isHinted = state.hintArrowId === arrow.id;
+        const isMovableColored = state.showMovableColor && state.movableIds.has(arrow.id);
+
+        let strokeColor = "#1c1e42";
+        if (arrow.state === "blocked") {
+          strokeColor = "#ef4444";
+        } else if (arrow.state === "exiting" && arrow.flameMode) {
+          strokeColor = "#ea580c";
+        } else if (isHinted || isMovableColored) {
+          strokeColor = "#10b981";
+        }
+        if (arrow.state === "idle") {
+          if (state.flashId === arrow.id) strokeColor = "#f97316";
+          if (state.pressId === arrow.id) strokeColor = "#2563eb";
+        }
+
+        let offsetX = 0;
+        let offsetY = 0;
+        if (arrow.state === "blocked" && arrow.shakeTime > 0) {
+          const decay = arrow.shakeTime / 0.34;
+          const forwardBump = Math.sin((1 - decay) * Math.PI) * step * 0.24;
+          const jitter = Math.sin(timeSec * 65) * 3.5 * decay * state.scale;
+          offsetX = arrow.dir.c * forwardBump + (arrow.dir.r !== 0 ? jitter : 0);
+          offsetY = arrow.dir.r * forwardBump + (arrow.dir.c !== 0 ? jitter : 0);
+        }
+
+        let pts;
+        if (arrow.state === "exiting") {
+          pts = getSnakeExitingPoints(arrow);
+          if (pts.length === 0) return;
+          drawLineFlameTrail(arrow, pts, timeSec);
+        } else {
+          pts = simplifyOrthogonalPoints(
+            arrow.points.map((pt) => {
+              const c = getCellCenter(pt.r, pt.c);
+              return { x: c.x + offsetX, y: c.y + offsetY };
+            })
+          );
+        }
+
+        // 导航辅助延长线
+        if (state.showGuides && arrow.state === "idle") {
+          const headPt = pts[pts.length - 1];
+          const raySpan = Math.max(state.rows, state.cols) * step;
+          ctx.save();
+          ctx.strokeStyle =
+            isHinted || isMovableColored
+              ? "rgba(16, 185, 129, 0.5)"
+              : "rgba(99, 102, 241, 0.26)";
+          ctx.lineWidth = Math.max(1.0, 1.2 * state.scale);
+          ctx.setLineDash([4 * state.scale, 4 * state.scale]);
+          ctx.beginPath();
+          ctx.moveTo(headPt.x, headPt.y);
+          ctx.lineTo(headPt.x + arrow.dir.c * raySpan, headPt.y + arrow.dir.r * raySpan);
+          ctx.stroke();
+          ctx.restore();
+        }
+
+        ctx.save();
+        ctx.strokeStyle = strokeColor;
+        ctx.fillStyle = strokeColor;
+        ctx.lineWidth = Math.max(2.4, Math.min(5, step * 0.21));
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.miterLimit = 3;
+
+        if (isHinted) {
+          const pulse = 0.5 + 0.5 * Math.sin(timeSec * 8);
+          ctx.shadowColor = `rgba(16, 185, 129, ${0.45 + pulse * 0.45})`;
+          ctx.shadowBlur = 9 * state.scale;
+        }
+
+        // 绘制折线身躯
+        if (pts.length >= 2) {
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x, pts[0].y);
+          for (let i = 1; i < pts.length; i++) {
+            ctx.lineTo(pts[i].x, pts[i].y);
+          }
+          ctx.stroke();
+        } else if (pts.length === 1) {
+          const p = pts[0];
+          ctx.beginPath();
+          ctx.moveTo(p.x - arrow.dir.c * step * 0.2, p.y - arrow.dir.r * step * 0.2);
+          ctx.lineTo(p.x, p.y);
+          ctx.stroke();
+        }
+
+        // 绘制紧凑锋利的三角箭头头部
+        const head = pts[pts.length - 1];
+        const angle = Math.atan2(arrow.dir.r, arrow.dir.c);
+        const headLen = Math.max(7, step * 0.56);
+        const headHalfW = Math.max(4.2, step * 0.33);
+
+        const tipX = head.x + Math.cos(angle) * headLen * 0.54;
+        const tipY = head.y + Math.sin(angle) * headLen * 0.54;
+        const baseX = head.x - Math.cos(angle) * headLen * 0.46;
+        const baseY = head.y - Math.sin(angle) * headLen * 0.46;
+        const perpX = Math.cos(angle + Math.PI / 2) * headHalfW;
+        const perpY = Math.sin(angle + Math.PI / 2) * headHalfW;
+
+        ctx.beginPath();
+        ctx.moveTo(tipX, tipY);
+        ctx.lineTo(baseX + perpX, baseY + perpY);
+        ctx.lineTo(baseX - perpX, baseY - perpY);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.restore();
+      }
+
+/**
+       * 渲染当前完整帧
+       */
+      function renderFrame(now) {
+        const timeSec = now / 1000;
+        const w = state.viewW;
+        const h = state.viewH;
+
+        ctx.clearRect(0, 0, w, h);
+
+        // 1. 全视口缩放自适应微点背景
+        drawSubtleDotGrid(w, h);
+
+        // 2. 静止/受阻长折线
+        for (const arrow of state.arrows) {
+          if (arrow.state !== "exiting") {
+            drawArrow(arrow, timeSec);
+          }
+        }
+
+        // 3. 正在沿轨道抽离的折线与火焰尾焰
+        for (const arrow of state.arrows) {
+          if (arrow.state === "exiting") {
+            drawArrow(arrow, timeSec);
+          }
+        }
+
+        // 4. 火焰火星与连击庆祝粒子
+        drawParticles();
+      }
+
+      /**
+       * 主动画与物理更新循环
+       */
+      let lastTime = performance.now();
+      function animateLoop(now) {
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+
+        if (state.flashTime > 0) {
+          state.flashTime -= dt;
+          if (state.flashTime <= 0) state.flashId = null;
+        }
+
+        // 更新抽离进度与持续发射尾焰火星
+        let anyJustFinished = false;
+        for (const arrow of state.arrows) {
+          if (arrow.state === "exiting") {
+            // 长线加速，保证最长的线也能在约 1.5 秒内飞出
+            arrow.travelCells += dt * Math.max(24, (arrow.points.length + Math.max(state.rows, state.cols) + 8) / 1.5);
+            arrow.emberAccum += dt;
+            if (arrow.emberAccum >= 0.025) {
+              arrow.emberAccum = 0;
+              const pts = getSnakeExitingPoints(arrow);
+              if (pts.length > 0) {
+                const tailPt = pts[0];
+                spawnFlameEmbers(
+                  tailPt.x,
+                  tailPt.y,
+                  arrow.dir.c,
+                  arrow.dir.r,
+                  arrow.flameMode ? 5 : 3,
+                  arrow.flameMode
+                    ? ["#38bdf8", "#fb923c", "#facc15", "#f43f5e"]
+                    : ["#38bdf8", "#67e8f9", "#fb923c"]
+                );
+              }
+            }
+
+            const maxTravel = arrow.points.length + Math.max(state.rows, state.cols) + 8;
+            if (arrow.travelCells >= maxTravel) {
+              arrow.state = "done";
+              anyJustFinished = true;
+            }
+          } else if (arrow.state === "blocked") {
+            arrow.shakeTime -= dt;
+            if (arrow.shakeTime <= 0) {
+              arrow.state = "idle";
+              arrow.shakeTime = 0;
+            }
+          }
+        }
+
+        // 更新火焰与庆祝粒子
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+          const p = state.particles[i];
+          p.life -= dt;
+          if (p.life <= 0) {
+            state.particles.splice(i, 1);
+            continue;
+          }
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= 0.95;
+          p.vy = p.vy * 0.95 - (p.kind === "flame" ? 28 * dt : -140 * dt);
+          p.alpha = p.life / p.maxLife;
+        }
+
+        if (anyJustFinished) {
+          updateHud();
+          checkWinOrLose();
+        }
+
+        renderFrame(now);
+        requestAnimationFrame(animateLoop);
+      }
+
+      window.addEventListener("resize", () => resizeCanvas(true));
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(() => resizeCanvas(true));
+        ro.observe(wrap);
+      }
+
+      soundFX.setMuted(soundFX.isMuted());
+      applyLang();
+      buildLevel(clearedCount() + 1);
+      resizeCanvas(true);
+      syncScore();
+
+      if ("serviceWorker" in navigator && location.protocol === "https:") {
+        navigator.serviceWorker.register("sw.js").catch(() => {});
+      }
+      requestAnimationFrame(animateLoop);
+    })();
+  </script>
+</body>
+</html>
