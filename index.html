@@ -90,7 +90,9 @@
     .list { flex: 1; min-height: 0; width: 100%; max-width: 480px; overflow-y: auto; overscroll-behavior: contain; touch-action: pan-y; }
     .row { display: flex; align-items: center; gap: 10px; background: #fff; border-radius: 16px; padding: 8px 14px; margin-bottom: 8px; }
     .row .no { width: 34px; font-weight: 800; color: #5b66c4; }
-    .row .nm { flex: 1; text-align: left; }
+    .who { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+    .flag-img { display: block; width: 40px; height: 27px; object-fit: cover; border-radius: 5px; box-shadow: 0 0 0 1px rgba(15,23,42,.12); flex: none; }
+    .flag-text { font-size: 26px; line-height: 27px; }
     .row.me, #my-row .row { background: #fff3c4; }
     #my-row { flex: none; width: 100%; max-width: 480px; }
     .note { flex: none; font-size: 12px; color: #64748b; padding: 4px; text-align: center; }
@@ -1645,6 +1647,14 @@
 
       const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
       const flag = (code) => String.fromCodePoint(...[...code].map((c) => 127397 + c.charCodeAt(0)));
+      // 高清矢量国旗；加载失败（如离线）时退回表情国旗
+      function flagNode(code) {
+        const img = el("img", "flag-img");
+        img.alt = flag(code);
+        img.addEventListener("error", () => img.replaceWith(el("span", "flag-text", flag(code))));
+        img.src = `https://flagcdn.com/${code.toLowerCase()}.svg`;
+        return img;
+      }
       function clearedCount() {
         return Number(store.get("cleared", 0)) || 0;
       }
@@ -1780,7 +1790,10 @@
         const row = el("div", mine ? "row me" : "row");
         const ava = el("div", "ava");
         paintAvatar(ava, p);
-        row.append(el("span", "no", rank), ava, el("span", "nm", `${flag(p.country)} ${p.name}`), el("span", "sc", `⬆ ${p.score}`));
+        const who = el("div", "who");
+        who.style.maxWidth = "100%";
+        who.append(el("span", "nm", p.name), flagNode(p.country));
+        row.append(el("span", "no", rank), ava, who, el("span", "sc", `⬆ ${p.score}`));
         return row;
       }
 
@@ -1811,7 +1824,7 @@
               const ava = el("div", "ava");
               paintAvatar(ava, p);
               const name = el("span", "nm", p.name);
-              card.append(ava, el("span", "", flag(p.country)), name, el("span", "sc", `⬆ ${p.score}`), el("b", "", ["🥇", "🥈", "🥉"][i]));
+              card.append(ava, name, flagNode(p.country), el("span", "sc", `⬆ ${p.score}`), el("b", "", ["🥇", "🥈", "🥉"][i]));
               podium.append(card);
             } else {
               list.append(playerRow(p, i + 1, p.id === session.user.id));
