@@ -999,7 +999,7 @@
       /**
        * 碎片吞并：将 <3 格的短小碎片并入相邻长折线的头尾，保持高密度长折线视觉
        */
-      function absorbShortFragments(rows, cols, rawPaths) {
+      function absorbShortFragments(rows, cols, rawPaths, minKeep) {
         const ownerGrid = Array.from({ length: rows }, () => Array(cols).fill(-1));
         rawPaths.forEach((pts, idx) => {
           for (const pt of pts) ownerGrid[pt.r][pt.c] = idx;
@@ -1013,7 +1013,7 @@
 
           for (let i = 0; i < rawPaths.length; i++) {
             const path = rawPaths[i];
-            if (!path || path.length === 0 || path.length >= 3) continue;
+            if (!path || path.length === 0 || path.length >= minKeep) continue;
 
             let merged = false;
             const endpoints = [
@@ -1064,6 +1064,40 @@
         }
 
         return rawPaths.filter((p) => p && p.length > 0);
+      }
+
+      /**
+       * 单格碎片：从相邻折线中间切开接上，避免出现孤立小箭头
+       */
+      function removeSingles(rows, cols, paths) {
+        for (let i = 0; i < paths.length; i++) {
+          if (paths[i].length !== 1) continue;
+          const cell = paths[i][0];
+          let done = false;
+          for (let j = 0; j < paths.length && !done; j++) {
+            const other = paths[j];
+            if (j === i || other.length === 0) continue;
+            for (let k = 0; k < other.length && !done; k++) {
+              if (Math.abs(other[k].r - cell.r) + Math.abs(other[k].c - cell.c) !== 1) continue;
+              const isEnd = k === 0 || k === other.length - 1;
+              if (isEnd) {
+                if (k === 0) other.unshift(cell);
+                else other.push(cell);
+                paths[i] = [];
+                done = true;
+              } else if (other.length - k - 1 >= 2) {
+                paths[i] = other.slice(0, k + 1).concat(cell);
+                paths[j] = other.slice(k + 1);
+                done = true;
+              } else if (k >= 2) {
+                paths[i] = [cell].concat(other.slice(k));
+                paths[j] = other.slice(0, k);
+                done = true;
+              }
+            }
+          }
+        }
+        return paths.filter((p) => p.length > 0);
       }
 
       /**
@@ -1401,6 +1435,69 @@
       }
 
       /**
+       * 困难关定向：模拟逐条抽走，抽走哪一头由当时畅通的方向决定，因此一定可解（速度快）
+       */
+      function orientByPeeling() {
+        const grid = state.gridOwner.map((row) => row.slice());
+        let remaining = state.arrows.slice();
+        const done = [];
+        const make = (points) => ({ id: 0, points, dir: computeArrowDir(points), state: "idle", travelCells: 0, shakeTime: 0, flameMode: false, emberAccum: 0 });
+        const clear = (points) => {
+          const head = points[points.length - 1];
+          const dir = computeArrowDir(points);
+          let r = head.r + dir.r;
+          let c = head.c + dir.c;
+          while (r >= 0 && r < state.rows && c >= 0 && c < state.cols) {
+            if (grid[r][c] !== -1) return false;
+            r += dir.r;
+            c += dir.c;
+          }
+          return true;
+        };
+        let key = 0;
+        const stamp = (arrow) => {
+          arrow.key = key++;
+          for (const pt of arrow.points) grid[pt.r][pt.c] = arrow.key;
+        };
+        remaining.forEach(stamp);
+
+        while (remaining.length) {
+          const options = [];
+          for (const arrow of remaining) {
+            if (clear(arrow.points)) options.push({ arrow, flip: false });
+            const back = arrow.points.slice().reverse();
+            if (clear(back)) options.push({ arrow, flip: true });
+          }
+          if (options.length) {
+            const pick = options[Math.floor(rng() * options.length)];
+            if (pick.flip) pick.arrow.points.reverse();
+            pick.arrow.dir = computeArrowDir(pick.arrow.points);
+            for (const pt of pick.arrow.points) grid[pt.r][pt.c] = -1;
+            remaining = remaining.filter((a) => a !== pick.arrow);
+            done.push(pick.arrow);
+          } else {
+            // 卡住时把最长的一条切成两段
+            const long = remaining.reduce((a, b) => (b.points.length > a.points.length ? b : a));
+            if (long.points.length < 4) return false;
+            const mid = Math.floor(long.points.length / 2);
+            const parts = [make(long.points.slice(0, mid)), make(long.points.slice(mid))];
+            parts.forEach(stamp);
+            remaining = remaining.filter((a) => a !== long).concat(parts);
+          }
+        }
+
+        done.forEach((a, i) => {
+          a.id = i;
+          delete a.key;
+        });
+        state.arrows = done;
+        state.totalArrows = done.length;
+        state.solutionOrder = done.map((a) => a.id);
+        rebuildGridOwner();
+        return true;
+      }
+
+      /**
        * 生成指定关卡并立即渲染
        */
       function buildLevel(levelNum) {
@@ -1429,7 +1526,7 @@
 
           rng = seededRandom(state.level * 7919 + 17);
           // 困难关：生成多张候选图，收紧后取开局可抽箭头最少的一张
-          const candidates = state.level > 5 ? 6 : 1;
+          const candidates = state.level > 5 ? 16 : 1;
           let bestMap = null;
           for (let n = 0; n < candidates || (!bestMap && n < 40); n++) {
           let builtOk = false;
@@ -1443,13 +1540,16 @@
             let guard = 0;
             while (guard < 900) {
               guard++;
-              const pts = generateLongWindingSnake(
-                state.rows,
-                state.cols,
-                ownerGrid,
-                minSnakeLen,
-                maxSnakeLen
-              );
+              // 困难关长短混排：多数短箭头，少数长盘绕
+              let lo = minSnakeLen;
+              let hi = maxSnakeLen;
+              if (state.level > 5) {
+                const roll = rng();
+                if (roll < 0.68) { lo = 2; hi = 4; }
+                else if (roll < 0.9) { lo = 5; hi = 9; }
+                else { lo = 14; hi = 32; }
+              }
+              const pts = generateLongWindingSnake(state.rows, state.cols, ownerGrid, lo, hi);
               if (!pts) break;
 
               const pathId = rawPaths.length;
@@ -1459,7 +1559,8 @@
               }
             }
 
-            const mergedPaths = absorbShortFragments(state.rows, state.cols, rawPaths);
+            let mergedPaths = absorbShortFragments(state.rows, state.cols, rawPaths, state.level > 5 ? 2 : 3);
+            if (state.level > 5) mergedPaths = removeSingles(state.rows, state.cols, mergedPaths);
             state.arrows = mergedPaths.map((pts, idx) => ({
               id: idx,
               points: pts,
@@ -1472,7 +1573,7 @@
             }));
             state.totalArrows = state.arrows.length;
             rebuildGridOwner();
-            builtOk = ensureZeroDeadlockSolvable();
+            builtOk = state.level > 5 ? orientByPeeling() : ensureZeroDeadlockSolvable();
           }
 
             if (!builtOk) continue;
@@ -2334,7 +2435,7 @@
         const isHinted = state.hintArrowId === arrow.id;
         const isMovableColored = state.showMovableColor && state.movableIds.has(arrow.id);
 
-        let strokeColor = "#1e293b";
+        let strokeColor = "#1c1e42";
         if (arrow.state === "blocked") {
           strokeColor = "#ef4444";
         } else if (arrow.state === "exiting" && arrow.flameMode) {
@@ -2388,9 +2489,9 @@
         ctx.save();
         ctx.strokeStyle = strokeColor;
         ctx.fillStyle = strokeColor;
-        ctx.lineWidth = Math.max(1.75, Math.min(2.6, step * 0.095));
+        ctx.lineWidth = Math.max(2.4, Math.min(5, step * 0.21));
         ctx.lineCap = "round";
-        ctx.lineJoin = "miter";
+        ctx.lineJoin = "round";
         ctx.miterLimit = 3;
 
         if (isHinted) {
@@ -2418,8 +2519,8 @@
         // 绘制紧凑锋利的三角箭头头部
         const head = pts[pts.length - 1];
         const angle = Math.atan2(arrow.dir.r, arrow.dir.c);
-        const headLen = Math.max(5.0, step * 0.29);
-        const headHalfW = Math.max(3.1, step * 0.17);
+        const headLen = Math.max(7, step * 0.56);
+        const headHalfW = Math.max(4.2, step * 0.33);
 
         const tipX = head.x + Math.cos(angle) * headLen * 0.54;
         const tipY = head.y + Math.sin(angle) * headLen * 0.54;
@@ -2541,21 +2642,4 @@
 
       window.addEventListener("resize", () => resizeCanvas(true));
       if (typeof ResizeObserver !== "undefined") {
-        const ro = new ResizeObserver(() => resizeCanvas(true));
-        ro.observe(wrap);
-      }
-
-      soundFX.setMuted(soundFX.isMuted());
-      applyLang();
-      buildLevel(clearedCount() + 1);
-      resizeCanvas(true);
-      syncScore();
-
-      if ("serviceWorker" in navigator && location.protocol === "https:") {
-        navigator.serviceWorker.register("sw.js").catch(() => {});
-      }
-      requestAnimationFrame(animateLoop);
-    })();
-  </script>
-</body>
-</html>
+        const ro = new ResizeObserver(() => resizeCanvas
