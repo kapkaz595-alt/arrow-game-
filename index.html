@@ -1330,6 +1330,77 @@
       }
 
       /**
+       * 困难模式收紧：翻转箭头朝向，让开局可抽走的箭头尽量少，同时保证仍然可解
+       */
+      function tightenPuzzle() {
+        const arrows = state.arrows;
+
+        // 一条箭头前方挡着哪些箭头
+        const blockersOf = (arrow) => {
+          const set = new Set();
+          const head = arrow.points[arrow.points.length - 1];
+          let r = head.r + arrow.dir.r;
+          let c = head.c + arrow.dir.c;
+          while (r >= 0 && r < state.rows && c >= 0 && c < state.cols) {
+            const id = state.gridOwner[r][c];
+            if (id !== -1) set.add(id);
+            r += arrow.dir.r;
+            c += arrow.dir.c;
+          }
+          return set;
+        };
+        const deps = arrows.map(blockersOf);
+
+        // 分数越低越难；无解返回 Infinity
+        const evaluate = () => {
+          const waiting = deps.map((d) => d.size);
+          const users = deps.map(() => []);
+          deps.forEach((d, i) => d.forEach((j) => users[j].push(i)));
+          const queue = [];
+          waiting.forEach((n, i) => {
+            if (n === 0) queue.push(i);
+          });
+          const initial = queue.length;
+          let total = 0;
+          for (let k = 0; k < queue.length; k++) {
+            total += queue.length - k;
+            for (const i of users[queue[k]]) {
+              if (--waiting[i] === 0) queue.push(i);
+            }
+          }
+          return queue.length === arrows.length ? initial * 100 + total / arrows.length : Infinity;
+        };
+
+        let best = evaluate();
+        for (let pass = 0; pass < 6; pass++) {
+          let improved = false;
+          const order = arrows.map((_, i) => i);
+          for (let i = order.length - 1; i > 0; i--) {
+            const j = Math.floor(rng() * (i + 1));
+            [order[i], order[j]] = [order[j], order[i]];
+          }
+          for (const id of order) {
+            const arrow = arrows[id];
+            const oldDir = arrow.dir;
+            const oldDeps = deps[id];
+            reverseArrow(arrow);
+            deps[id] = blockersOf(arrow);
+            const score = deps[id].has(id) ? Infinity : evaluate();
+            if (score < best) {
+              best = score;
+              improved = true;
+            } else {
+              arrow.points.reverse();
+              arrow.dir = oldDir;
+              deps[id] = oldDeps;
+            }
+          }
+          if (!improved) break;
+        }
+        return best;
+      }
+
+      /**
        * 生成指定关卡并立即渲染
        */
       function buildLevel(levelNum) {
@@ -1356,8 +1427,12 @@
           modal.classList.remove("flex");
           modal.classList.add("hidden");
 
-          let builtOk = false;
           rng = seededRandom(state.level * 7919 + 17);
+          // 困难关：生成多张候选图，收紧后取开局可抽箭头最少的一张
+          const candidates = state.level > 5 ? 6 : 1;
+          let bestMap = null;
+          for (let n = 0; n < candidates || (!bestMap && n < 40); n++) {
+          let builtOk = false;
           for (let genTry = 0; genTry < 40 && !builtOk; genTry++) {
             const minSnakeLen = Math.min(10, 8 + Math.floor(size / 8));
             const maxSnakeLen = Math.min(24, size + 4);
@@ -1400,7 +1475,17 @@
             builtOk = ensureZeroDeadlockSolvable();
           }
 
-          if (!builtOk) throw new Error("unsolvable level " + state.level);
+            if (!builtOk) continue;
+
+            const score = state.level > 5 ? tightenPuzzle() : 0;
+            if (!bestMap || score < bestMap.score) {
+              bestMap = { score, arrows: state.arrows };
+            }
+          }
+          if (!bestMap) throw new Error("unsolvable level " + state.level);
+          state.arrows = bestMap.arrows;
+          state.totalArrows = state.arrows.length;
+          rebuildGridOwner();
 
           refreshMovableCache();
           fitViewToBoard(false);
