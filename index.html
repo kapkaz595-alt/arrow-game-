@@ -945,8 +945,10 @@
         // mix: [占比, 最短, 最长]  maxTurns: 单条最多拐角  minDepth: 目标遮挡层数  candidates: 候选图数量
         function configFor(level) {
           const easy = { longCount: 0, mix: [[1, 8, 18]], maxLen: 20, maxTurns: 10, minDepth: 3, candidates: 1, tighten: false };
-          // 第 6 关起直接上强度：大棋盘 + 套圈/螺旋/回字结构（motifs = 结构覆盖棋盘的比例）
-          const hard = { motifs: 0.5, longCount: 8, mix: [[0.5, 2, 4], [0.36, 5, 11], [0.14, 14, 30]], maxLen: 70, maxTurns: 36, minDepth: 12, candidates: 20, tighten: true };
+          // ===== 第 6 关起：逆向剥洋葱生成。可调参数 =====
+          // rows/cols 棋盘尺寸(gridSize)   minDependencyDepth 最少依赖层数
+          // turnProbability 转弯概率(0~1)  shortArrowRatio 短箭头(2~3格)比例(0~1)
+          const hard = { reverse: true, turnProbability: 0.45, shortArrowRatio: 0.35, minDependencyDepth: 20, maxLen: 30, maxTurns: 20, minDepth: 20, minCoverage: 0.9, candidates: 5, tighten: true };
           if (level <= 3) return { ...easy, rows: 14, cols: 14 };
           if (level <= 5) return { ...easy, rows: 16, cols: 16 };
           return { ...hard, rows: 33, cols: 30 };
@@ -978,69 +980,6 @@
             out.push(r * cols + c);
           }
           return out;
-        }
-
-        // ---------- 结构模板：套圈、螺旋、回字折返 ----------
-        function ringCells(top, left, h, w) {
-          const out = [];
-          for (let c = left; c < left + w; c++) out.push({ r: top, c });
-          for (let r = top + 1; r < top + h; r++) out.push({ r, c: left + w - 1 });
-          for (let c = left + w - 2; c >= left; c--) out.push({ r: top + h - 1, c });
-          for (let r = top + h - 2; r > top; r--) out.push({ r, c: left });
-          return out;
-        }
-
-        function placeMotifs(cfg, rng, used, paths) {
-          const { rows, cols } = cfg;
-          let covered = 0;
-          for (let attempt = 0; attempt < 250 && covered < rows * cols * (cfg.motifs || 0); attempt++) {
-            const h = 4 + Math.floor(rng() * 7);
-            const w = 4 + Math.floor(rng() * 7);
-            const top = Math.floor(rng() * (rows - h + 1));
-            const left = Math.floor(rng() * (cols - w + 1));
-            let empty = true;
-            for (let r = top; r < top + h && empty; r++) {
-              for (let c = left; c < left + w; c++) if (used[r * cols + c]) empty = false;
-            }
-            if (!empty) continue;
-
-            const rings = [];
-            for (let k = 0; h - 2 * k >= 2 && w - 2 * k >= 2; k++) rings.push(ringCells(top + k, left + k, h - 2 * k, w - 2 * k));
-            const made = [];
-            if (rng() < 0.5) {
-              // 套圈：每一圈在随机位置开一个口，大圈再分成两段
-              for (const ring of rings) {
-                const cut = Math.floor(rng() * ring.length);
-                const open = ring.slice(cut).concat(ring.slice(0, cut));
-                if (open.length > 18 && rng() < 0.6) {
-                  const mid = Math.floor(open.length * (0.35 + rng() * 0.3));
-                  made.push(open.slice(0, mid), open.slice(mid));
-                } else {
-                  made.push(open);
-                }
-              }
-            } else {
-              // 螺旋：从外圈一直盘到中心
-              let spiral = [];
-              rings.forEach((ring, k) => {
-                spiral = spiral.concat(k < rings.length - 1 ? ring.slice(0, -1).concat(ring[ring.length - 1]) : ring);
-              });
-              let piece = [];
-              for (const cell of spiral) {
-                if (piece.length && (!adjacent(piece[piece.length - 1], cell) || piece.length >= 34)) {
-                  made.push(piece);
-                  piece = [];
-                }
-                piece.push(cell);
-              }
-              made.push(piece);
-            }
-            for (const cells of made) {
-              cells.forEach((x) => (used[x.r * cols + x.c] = 1));
-              paths.push(rng() < 0.5 ? cells : cells.slice().reverse());
-              covered += cells.length;
-            }
-          }
         }
 
         // ---------- 第 1 步：用蛇形折线铺满棋盘 ----------
@@ -1078,8 +1017,6 @@
             }
             paths.push(cells);
           };
-
-          placeMotifs(cfg, rng, used, paths);
 
           for (let n = 0; n < cfg.longCount; n++) {
             for (let attempt = 0; attempt < 30; attempt++) {
@@ -1283,7 +1220,7 @@
             for (let c = 0; c < cols; c++) {
               const a = owner[r * cols + c];
               for (const b of [c + 1 < cols ? owner[r * cols + c + 1] : a, r + 1 < rows ? owner[(r + 1) * cols + c] : a]) {
-                if (a !== b) {
+                if (a !== b && a !== -1 && b !== -1) {
                   near[a].add(b);
                   near[b].add(a);
                 }
@@ -1397,6 +1334,210 @@
           return order;
         }
 
+        // ---------- 逆向剥洋葱：按消除顺序的逆序放箭头 ----------
+        // 返回数组 [0] 最后被消除。铁律：放入瞬间，箭头正前方到边界必须全空
+        function reversePeel(cfg, rng) {
+          const { rows, cols } = cfg;
+          const owner = new Int16Array(rows * cols).fill(-1);
+          const paths = [];
+          const blocked = []; // 是否已经被后放的箭头挡住
+          const depth = [];   // 在依赖链里的层数
+          const inside = (r, c) => r >= 0 && r < rows && c >= 0 && c < cols;
+          const free = (r, c) => inside(r, c) && owner[r * cols + c] === -1;
+          const openAround = (r, c) => STEPS.reduce((n, [dr, dc]) => n + (free(r + dr, c + dc) ? 1 : 0), 0);
+          const edgeDistance = (k) => {
+            const r = Math.floor(k / cols);
+            const c = k % cols;
+            return Math.min(r, c, rows - 1 - r, cols - 1 - c);
+          };
+
+          // 头部前方全空（也不能指向自己）
+          const canExit = (cells) => {
+            const own = new Set(cells.map((x) => x.r * cols + x.c));
+            return rayOf(cells, rows, cols).every((k) => owner[k] === -1 && !own.has(k));
+          };
+
+          // 从 start 向两头生长，所以 start 可以落在新线的“腰部”
+          function grow(start, length, across) {
+            const cells = [start];
+            const taken = new Set([start.r * cols + start.c]);
+            const heading = [null, null];
+            let stuck = 0;
+            for (let turn = rng() < 0.5 ? 0 : 1; cells.length < length && stuck < 2; turn ^= 1) {
+              const at = turn ? cells[cells.length - 1] : cells[0];
+              let best = null;
+              for (const [dr, dc] of STEPS) {
+                const r = at.r + dr;
+                const c = at.c + dc;
+                if (!free(r, c) || taken.has(r * cols + c)) continue;
+                // 贴着已占格子走，少留空洞
+                let score = (4 - openAround(r, c)) * 0.9 + rng();
+                const prev = heading[turn];
+                if (prev) score += (prev[0] === dr && prev[1] === dc ? 1 - cfg.turnProbability : cfg.turnProbability) * 3;
+                // 第一步垂直穿过目标的射线，形成 T 字卡位
+                else if (across && (dr * across.r + dc * across.c) === 0) score += 3;
+                if (!best || score > best.score) best = { r, c, dr, dc, score };
+              }
+              if (!best) {
+                stuck++;
+                continue;
+              }
+              stuck = 0;
+              taken.add(best.r * cols + best.c);
+              heading[turn] = [best.dr, best.dc];
+              if (!heading[turn ^ 1]) heading[turn ^ 1] = [-best.dr, -best.dc];
+              if (turn) cells.push({ r: best.r, c: best.c });
+              else cells.unshift({ r: best.r, c: best.c });
+            }
+            return cells;
+          }
+
+          function place(cells) {
+            const back = cells.slice().reverse();
+            // 优先让箭头指向还很空的长通道：以后放入的线才有机会挡住它
+            const room = (x) => rayOf(x, rows, cols).length + rng() * 3;
+            const ends = room(cells) >= room(back) ? [cells, back] : [back, cells];
+            const ready = ends.find(canExit);
+            if (!ready || turnsOf(ready) > cfg.maxTurns) return false;
+            const id = paths.length;
+            const hit = new Set(ready.map((x) => x.r * cols + x.c));
+            let level = 1;
+            paths.forEach((p, j) => {
+              if (rayOf(p, rows, cols).some((k) => hit.has(k))) {
+                blocked[j] = true;
+              }
+            });
+            paths.push(ready);
+            blocked.push(false);
+            // 新箭头压住了谁，层数就在谁上面加一
+            for (let j = 0; j < id; j++) if (rayOf(paths[j], rows, cols).some((k) => hit.has(k))) level = Math.max(level, depth[j] + 1);
+            depth.push(level);
+            ready.forEach((x) => (owner[x.r * cols + x.c] = id));
+            return true;
+          }
+
+          // 先长后短地尝试：两头都出不去就缩短重试
+          function tryPlace(k, length, across) {
+            const start = { r: Math.floor(k / cols), c: k % cols };
+            for (let len = length; len >= 2; len = Math.floor(len * 0.65)) {
+              const cells = grow(start, len, across);
+              if (cells.length >= 2 && place(cells)) return true;
+            }
+            return false;
+          }
+
+          const lengthFor = () => {
+            if (rng() < cfg.shortArrowRatio) return 2 + Math.floor(rng() * 2);
+            return rng() < 0.2 ? 14 + Math.floor(rng() * (cfg.maxLen - 13)) : 4 + Math.floor(rng() * 8);
+          };
+
+          // 第 1 批：中部的底层长线
+          for (let n = 0, tries = 0; n < 4 && tries < 60; tries++) {
+            const r = Math.floor(rows * (0.25 + rng() * 0.5));
+            const c = Math.floor(cols * (0.25 + rng() * 0.5));
+            if (free(r, c) && tryPlace(r * cols + c, 6 + Math.floor(rng() * 7), null)) n++;
+          }
+
+          // 核心循环：挑一个还没被挡住的目标，在它的射线上放新线
+          for (let fails = 0; fails < 120; ) {
+            const open = paths.map((_, i) => i).filter((i) => !blocked[i] && rayOf(paths[i], rows, cols).some((k) => owner[k] === -1));
+            if (!open.length) break;
+            open.sort((a, b) => depth[b] - depth[a]);
+            const target = open[Math.floor(rng() * rng() * open.length)];
+            const ray = rayOf(paths[target], rows, cols).filter((k) => owner[k] === -1);
+            // 从内向外铺，避免中间留下再也放不进去的空洞
+            const scored = ray.map((k) => [edgeDistance(k) + rng() * 4, k]).sort((a, b) => b[0] - a[0]);
+            if (tryPlace(scored[0][1], lengthFor(), dirOf(paths[target]))) fails = 0;
+            else fails++;
+          }
+
+          // 其余空格（由内向外）继续按同样铁律放入，最后用短“门栓”补缝
+          for (const short of [false, true]) {
+            const empty = [];
+            for (let k = 0; k < rows * cols; k++) if (owner[k] === -1) empty.push([edgeDistance(k) + rng() * 3, k]);
+            empty.sort((a, b) => b[0] - a[0]);
+            for (const [, k] of empty) {
+              if (owner[k] !== -1) continue;
+              for (let t = 0; t < (short ? 6 : 2); t++) {
+                if (tryPlace(k, short ? 2 + Math.floor(rng() * 2) : lengthFor(), null)) break;
+              }
+            }
+          }
+
+          // 收尾：剩下的空格接到旧线的尾部。该格不能在“比它晚放入”的箭头射线上，也不能在自己射线上
+          const lastRay = new Int16Array(rows * cols).fill(-1);
+          paths.forEach((p, i) => rayOf(p, rows, cols).forEach((k) => (lastRay[k] = Math.max(lastRay[k], i))));
+          for (let changed = true; changed; ) {
+            changed = false;
+            paths.forEach((p, i) => {
+              if (p.length >= cfg.maxLen) return;
+              const tail = p[0];
+              // 优先接到能顺便挡住别人出口的格子
+              const aim = STEPS.slice().sort(([ar, ac], [br, bc]) => {
+                const hits = (r, c) => (inside(r, c) && lastRay[r * cols + c] >= 0 ? 1 : 0);
+                return hits(tail.r + br, tail.c + bc) - hits(tail.r + ar, tail.c + ac);
+              });
+              for (const [dr, dc] of aim) {
+                const r = tail.r + dr;
+                const c = tail.c + dc;
+                if (!free(r, c) || lastRay[r * cols + c] >= i) continue;
+                p.unshift({ r, c });
+                if (turnsOf(p) > cfg.maxTurns) {
+                  p.shift();
+                  continue;
+                }
+                owner[r * cols + c] = i;
+                changed = true;
+                break;
+              }
+            });
+          }
+          return paths;
+        }
+
+        // 开局可抽太多时：把能直接抽走的线和端点相邻的线接成一条（仍须无环）
+        function weld(paths, cfg) {
+          const { rows, cols } = cfg;
+          const measure = (list) => {
+            const owner = ownerMap(list, cols, rows);
+            const deps = list.map((p) => depsOf(p, owner, rows, cols));
+            if (deps.some((d, i) => d.has(i))) return null;
+            return analyze(deps);
+          };
+          let info = measure(paths);
+          for (let changed = true; changed && info.initialFree > 4; ) {
+            changed = false;
+            const owner = ownerMap(paths, cols, rows);
+            const open = paths.map((p) => rayOf(p, rows, cols).every((k) => owner[k] === -1));
+            search: for (let i = 0; i < paths.length; i++) {
+              if (!open[i]) continue;
+              for (let j = 0; j < paths.length; j++) {
+                const a = paths[i];
+                const b = paths[j];
+                if (i === j || a.length + b.length > cfg.maxLen) continue;
+                for (const x of [a, a.slice().reverse()]) {
+                  for (const y of [b, b.slice().reverse()]) {
+                    if (!adjacent(x[x.length - 1], y[0])) continue;
+                    const joined = x.concat(y);
+                    if (turnsOf(joined) > cfg.maxTurns) continue;
+                    for (const cells of [joined, joined.slice().reverse()]) {
+                      const next = paths.filter((_, k) => k !== i && k !== j).concat([cells]);
+                      const result = measure(next);
+                      if (result && result.initialFree < info.initialFree) {
+                        paths = next;
+                        info = result;
+                        changed = true;
+                        break search;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+          return paths;
+        }
+
         // 校验：越界、重叠、断线、方向、铺满。返回错误文字，通过返回 ""
         function validate(level) {
           const { rows, cols } = level;
@@ -1413,7 +1554,7 @@
             const d = dirOf(p.cells);
             if (d.r !== p.dir.r || d.c !== p.dir.c) return "wrong direction";
           }
-          return seen.size === rows * cols ? "" : "board not full";
+          return seen.size >= rows * cols * (level.minCoverage || 1) ? "" : "board not full";
         }
 
         function generate(levelNum, overrides) {
@@ -1421,19 +1562,32 @@
           const rng = seeded(levelNum * 7919 + 17);
           let best = null;
           for (let n = 0; n < cfg.candidates || (!best && n < 200); n++) {
-            const tiled = splitSelfLocked(enforceLimits(absorbSingles(tile(cfg, rng)), cfg), cfg);
-            if (tiled.some((p) => p.length < 2)) continue;
-            let paths = orient(tiled, cfg, rng);
-            if (!paths) continue;
-            if (cfg.tighten) paths = harden(paths, cfg, rng);
+            let paths;
+            if (cfg.reverse) {
+              paths = reversePeel(cfg, rng).reverse(); // 反转后即通关顺序
+              // 再逐条试掉头：压低开局可抽数量，仍保持无环（逆向铁律依然成立）
+              paths = harden(weld(harden(paths, cfg, rng), cfg), cfg, rng);
+            } else {
+              const tiled = splitSelfLocked(enforceLimits(absorbSingles(tile(cfg, rng)), cfg), cfg);
+              if (tiled.some((p) => p.length < 2)) continue;
+              paths = orient(tiled, cfg, rng);
+              if (!paths) continue;
+              if (cfg.tighten) paths = harden(paths, cfg, rng);
+            }
             const owner = ownerMap(paths, cfg.cols, cfg.rows);
             const deps = paths.map((p) => depsOf(p, owner, cfg.rows, cfg.cols));
             const info = analyze(deps);
             if (!info) continue;
             const near = touching(paths, cfg.rows, cfg.cols);
             const follow = followRate(deps, info.order, near);
-            const shortage = Math.max(0, (cfg.rows * cfg.cols) / 8 - paths.length);
-            const score = cfg.tighten ? difficulty(paths, deps, info, near, cfg) + shortage * 15 : scoreOf(info, cfg);
+            let score = scoreOf(info, cfg);
+            if (cfg.reverse) {
+              const covered = paths.reduce((n, p) => n + p.length, 0) / (cfg.rows * cfg.cols);
+              // 依赖深度不够直接作废
+              if (info.depth < cfg.minDependencyDepth && n < 100) continue;
+              if (covered < cfg.minCoverage) continue;
+              score = (1 - covered) * 6000 + info.initialFree * 60 + follow * 600 + queueCount(paths, near) * 10 - info.depth * 3;
+            }
             info.follow = follow;
             info.queues = queueCount(paths, near);
             if (!best || score < best.score) best = { score, paths, info };
@@ -1447,6 +1601,7 @@
             solution: best.info.order,
             initialFree: best.info.initialFree,
             depth: best.info.depth,
+            minCoverage: cfg.minCoverage || 1,
             follow: best.info.follow,
             queues: best.info.queues
           };
@@ -2615,7 +2770,9 @@
           }
         }
 
-        // 更新火焰与庆祝粒子
+        
+
+      // 更新火焰与庆祝粒子
         for (let i = state.particles.length - 1; i >= 0; i--) {
           const p = state.particles[i];
           p.life -= dt;
